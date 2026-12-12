@@ -46,6 +46,11 @@ jobs:
               p.write_text(s[:i]+'private func runSimPlanStatusCheck(phoneNumber: String) async -> SimPlanStatusCheckReport {\n    return SimPlanStatusCheckReport(verdict: "Unavailable on this SDK", details: [])\n}\n\n'+s[j:])
               p=folder/'DebugController.swift'
               p.write_text(''.join(line for line in p.read_text().splitlines(True) if 'entries.append(.simPlanStatus' not in line))
+              # Xcode 26.6 crashes in CopyPropagation on ShareScreen.init.
+              p=Path('submodules/TelegramUI/Components/ShareScreen/BUILD')
+              s=p.read_text()
+              assert '"-warnings-as-errors",' in s
+              p.write_text(s.replace('"-warnings-as-errors",','"-Onone",',1))
           PY
           git diff --name-only -z -- '*.swift' | xargs -0 -n 1 xcrun swiftc -frontend -parse
       - name: Configure Telegram API
