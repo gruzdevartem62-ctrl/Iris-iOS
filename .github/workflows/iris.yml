@@ -57,6 +57,11 @@ jobs:
           s=s.replace('requires_signing_for_device = True,','requires_signing_for_device = False,')
           s=s.replace('codesigning_exceptions = _CODESIGNING_EXCEPTIONS.none,','codesigning_exceptions = _CODESIGNING_EXCEPTIONS.sign_with_provisioning_profile,')
           p.write_text(s)
+          p=p.parent/'partials/provisioning_profile.bzl'
+          s=p.read_text()
+          i=s.index('    if not profile_artifact:')
+          j=s.index('    # Create intermediate file',i)
+          p.write_text(s[:i]+'    if not profile_artifact:\n        return struct(bundle_files = [])\n\n'+s[j:])
           PY
           python3 -u build-system/Make/Make.py --overrideXcodeVersion --bazelUserRoot="$RUNNER_TEMP/bazel" build --configurationPath=iris.json --codesigningInformationPath=build-system/fake-codesigning --configuration=release_arm64 --buildNumber="$((100000 + GITHUB_RUN_NUMBER))" --outputBuildArtifactsPath="$RUNNER_TEMP/iris-output"
           unzip -tq "$RUNNER_TEMP/iris-output/Telegram.ipa"
