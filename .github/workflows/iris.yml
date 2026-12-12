@@ -46,6 +46,12 @@ jobs:
               p.write_text(s[:i]+'private func runSimPlanStatusCheck(phoneNumber: String) async -> SimPlanStatusCheckReport {\n    return SimPlanStatusCheckReport(verdict: "Unavailable on this SDK", details: [])\n}\n\n'+s[j:])
               p=folder/'DebugController.swift'
               p.write_text(''.join(line for line in p.read_text().splitlines(True) if 'entries.append(.simPlanStatus' not in line))
+              # The Swift code already checks canImport. Match the linker to the SDK.
+              p=Path('submodules/TelegramCallsUI/BUILD')
+              s=p.read_text()
+              flag='["-Wl,-weak_framework,ScreenCaptureKit"]'
+              assert s.count(flag)==1
+              p.write_text(s.replace(flag,'[]'))
               # Xcode 26.6 crashes in CopyPropagation on ShareScreen.init.
               p=Path('submodules/TelegramUI/Components/ShareScreen/BUILD')
               s=p.read_text()
