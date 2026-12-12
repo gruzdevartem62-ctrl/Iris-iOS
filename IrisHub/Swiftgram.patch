@@ -1,0 +1,91 @@
+diff --git a/submodules/ChatListUI/Sources/ChatListController.swift b/submodules/ChatListUI/Sources/ChatListController.swift
+index d5c7ce3..2ec0e78 100644
+--- a/submodules/ChatListUI/Sources/ChatListController.swift
++++ b/submodules/ChatListUI/Sources/ChatListController.swift
+@@ -2305,7 +2305,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController
+                         return
+                     }
+                     var rawStorySubscriptions = rawStorySubscriptions
+-                    if hideStories {
++                    if hideStories || self.location == .chatList(groupId: .root) {
+                         rawStorySubscriptions = EngineStorySubscriptions(accountItem: nil, items: [], hasMoreToken: nil)
+                     }
+                     //
+diff --git a/submodules/ChatListUI/Sources/ChatListControllerNode.swift b/submodules/ChatListUI/Sources/ChatListControllerNode.swift
+index 36cbc9b..f215fff 100644
+--- a/submodules/ChatListUI/Sources/ChatListControllerNode.swift
++++ b/submodules/ChatListUI/Sources/ChatListControllerNode.swift
+@@ -1179,6 +1179,44 @@ public final class ChatListContainerNode: ASDisplayNode, ASGestureRecognizerDele
+ }
+ 
+ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
++    private lazy var irisHubBar: UIStackView = {
++        let row = UIStackView()
++        row.spacing = 8
++        row.distribution = .fillEqually
++        row.isLayoutMarginsRelativeArrangement = true
++        row.layoutMargins = UIEdgeInsets(top: 4, left: 12, bottom: 4, right: 12)
++        row.backgroundColor = .systemBackground
++        let destinations = [
++            ("Музыка", "headphones", "com.laskywolf.Music.app", "woofmusic://"),
++            ("TikTok", "play.rectangle.fill", "com.zhiliaoapp.musically.app", "tiktok://")
++        ]
++        for (title, symbol, path, direct) in destinations {
++            let button = UIButton(type: .system)
++            button.setTitle("  " + title, for: .normal)
++            button.setImage(UIImage(systemName: symbol), for: .normal)
++            button.tintColor = title == "TikTok" ? .systemTeal : .systemIndigo
++            button.backgroundColor = button.tintColor.withAlphaComponent(0.12)
++            button.layer.cornerRadius = 13
++            button.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
++            button.accessibilityLabel = title
++            if #available(iOS 14.0, *) {
++                let open: (String) -> Void = { [weak self] url in
++                    self?.context.sharedContext.applicationBindings.openUrl(url)
++                }
++                button.addAction(UIAction { _ in
++                    open("livecontainer://livecontainer-launch?bundle-name=" + path)
++                }, for: .touchUpInside)
++                button.menu = UIMenu(children: [
++                    UIAction(title: "Открыть напрямую") { _ in open(direct) },
++                    UIAction(title: "Список приложений") { _ in open("livecontainer://livecontainer-launch?bundle-name=ui") }
++                ])
++                button.accessibilityHint = "Удерживайте для выбора способа запуска"
++            }
++            row.addArrangedSubview(button)
++        }
++        return row
++    }()
++
+     private let context: AccountContext
+     private let location: ChatListControllerLocation
+     private var presentationData: PresentationData
+@@ -1833,6 +1871,17 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+             }
+             transition.setFrame(view: navigationBarComponentView, frame: CGRect(origin: CGPoint(), size: navigationBarSize))
+             
++            if #available(iOS 14.0, *), let owner = self.controller,
++               owner.location == .chatList(groupId: .root), !owner.isSideList,
++               self.isSearchDisplayControllerActive == nil, !self.isEditing,
++               self.inlineStackContainerNode == nil {
++                let bar = self.irisHubBar
++                if bar.superview == nil { self.view.insertSubview(bar, belowSubview: navigationBarComponentView) }
++                let shift = min(ChatListNavigationBar.searchScrollHeight, max(0.0, navigationBarComponentView.clippedScrollOffset ?? 0))
++                transition.setFrame(view: bar, frame: CGRect(x: layout.safeInsets.left, y: navigationBarSize.height - shift, width: max(0, layout.size.width - layout.safeInsets.left - layout.safeInsets.right), height: 52))
++                return (tabs, navigationBarSize.height + 52, 0.0)
++            }
++            self.irisHubBar.removeFromSuperview()
+             return (tabs, navigationBarSize.height, 0.0) // MARK: Swiftgram
+         } else {
+             return (tabs, 0.0, 0.0) // MARK: Swiftgram
+@@ -1897,6 +1946,10 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+             )))
+         }
+         
++        if self.irisHubBar.superview != nil, let nav = self.navigationBarView.view {
++            let shift = min(ChatListNavigationBar.searchScrollHeight, max(0.0, offset))
++            self.irisHubBar.frame.origin.y = nav.frame.maxY - shift
++        }
+         let mainDelta: CGFloat
+         if let _ = self.inlineStackContainerNode {
+             mainDelta = resultingOffset - max(0.0, mainOffset)

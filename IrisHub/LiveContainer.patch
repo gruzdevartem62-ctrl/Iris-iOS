@@ -1,0 +1,47 @@
+diff --git a/LiveContainerSwiftUI/Views/AppList/LCAppListView.swift b/LiveContainerSwiftUI/Views/AppList/LCAppListView.swift
+index 231835d..9d54c5b 100644
+--- a/LiveContainerSwiftUI/Views/AppList/LCAppListView.swift
++++ b/LiveContainerSwiftUI/Views/AppList/LCAppListView.swift
+@@ -92,6 +92,25 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
+         return sharedAppSortManager.sortedHiddenApps
+     }
+     
++    private func irisButton(_ label: String, _ symbol: String, _ ids: [String]) -> some View {
++        let target = filteredApps.first { ids.contains($0.bundleIdentifier) }
++        return Button {
++            guard let app = target, let path = app.appInfo.relativeBundlePath else { return }
++            Task { await launchAppWithBundleId(bundleId: path, container: nil) }
++        } label: {
++            VStack(spacing: 7) {
++                Image(systemName: symbol).font(.title2)
++                Text(label).font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.8)
++            }
++            .frame(maxWidth: .infinity, minHeight: 70)
++            .background(Color.accentColor.opacity(0.10))
++            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
++        }
++        .buttonStyle(.plain)
++        .disabled(target == nil)
++        .opacity(target == nil ? 0.38 : 1)
++    }
++
+     var filteredApps: [LCAppModel] {
+         let apps = sortedApps
+         if searchContext.debouncedQuery.isEmpty {
+@@ -131,6 +150,16 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
+                 })
+                 .hidden()
+                 
++                if searchContext.debouncedQuery.isEmpty {
++                    VStack(alignment: .leading, spacing: 10) {
++                        Text("Iris Hub").font(.headline)
++                        HStack(spacing: 8) {
++                            irisButton("Swiftgram", "paperplane.fill", ["ph.telegra.Telegraph", "app.swiftgram.ios"])
++                            irisButton("WoofMusic", "headphones", ["com.laskywolf.Music"])
++                            irisButton("TikTok", "play.rectangle.fill", ["com.zhiliaoapp.musically"])
++                        }
++                    }.padding(.horizontal)
++                }
+                 LazyVStack {
+                     ForEach(filteredApps, id: \.self) { app in
+                         LCAppBanner(appModel: app, delegate: self)
