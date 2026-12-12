@@ -1,0 +1,699 @@
+diff --git a/submodules/Display/Source/DisplayLinkAnimator.swift b/submodules/Display/Source/DisplayLinkAnimator.swift
+index 33191bd..7d89c21 100644
+--- a/submodules/Display/Source/DisplayLinkAnimator.swift
++++ b/submodules/Display/Source/DisplayLinkAnimator.swift
+@@ -8,29 +8,11 @@ public protocol SharedDisplayLinkDriverLink: AnyObject {
+     func invalidate()
+ }
+ 
+-private let isIpad: Bool = {
+-    var systemInfo = utsname()
+-    uname(&systemInfo)
+-    let modelCode = withUnsafePointer(to: &systemInfo.machine) {
+-        $0.withMemoryRebound(to: CChar.self, capacity: 1) {
+-            ptr in String.init(validatingUTF8: ptr)
+-        }
+-    }
+-    
+-    if let modelCode {
+-        if modelCode.lowercased().hasPrefix("ipad") {
+-            return true
+-        }
+-    }
+-    
+-    return false
+-}()
+-
+ public final class SharedDisplayLinkDriver {
+     /// The last frame's target timestamp and duration, for code that must land a change on a frame (a caught
+     /// transition's swap). Nil before the first frame.
+     public private(set) var lastTargetTimestamp: Double?
+-    public private(set) var frameDuration: Double = 1.0 / Double(max(60, UIScreen.main.maximumFramesPerSecond))
++    public private(set) var frameDuration: Double = 1.0 / 60.0
+ 
+ 
+     public enum FramesPerSecond: Comparable {
+@@ -165,30 +147,15 @@ public final class SharedDisplayLinkDriver {
+                 self.displayLink = displayLink
+                 displayLink.add(to: .main, forMode: .common)
+             }
++            // Avoid high refresh requests, including on ProMotion iPads.
++            let cap = maxFramesPerSecond > .fps(30) ? 60 : 30
+             if #available(iOS 15.0, *) {
+-                let maxFps = Float(UIScreen.main.maximumFramesPerSecond)
+-                if maxFps > 61.0 {
+-                    var frameRateRange: CAFrameRateRange
+-                    switch maxFramesPerSecond {
+-                    case let .fps(fps):
+-                        if fps > 60 {
+-                            frameRateRange = CAFrameRateRange(minimum: 30.0, maximum: 120.0, preferred: 120.0)
+-                        } else {
+-                            frameRateRange = .default
+-                        }
+-                    case .max:
+-                        frameRateRange = CAFrameRateRange(minimum: 30.0, maximum: 120.0, preferred: 120.0)
+-                    }
+-                    
+-                    if isIpad {
+-                        frameRateRange = CAFrameRateRange(minimum: 30.0, maximum: 120.0, preferred: 120.0)
+-                    }
+-                    
+-                    if displayLink.preferredFrameRateRange != frameRateRange {
+-                        displayLink.preferredFrameRateRange = frameRateRange
+-                        print("SharedDisplayLinkDriver: switch to \(frameRateRange)")
+-                    }
++                let range = CAFrameRateRange(minimum: 30, maximum: Float(cap), preferred: Float(cap))
++                if displayLink.preferredFrameRateRange != range {
++                    displayLink.preferredFrameRateRange = range
+                 }
++            } else if displayLink.preferredFramesPerSecond != cap {
++                displayLink.preferredFramesPerSecond = cap
+             }
+             displayLink.isPaused = false
+         } else {
+@@ -219,7 +186,7 @@ public final class SharedDisplayLinkDriver {
+                     switch request.framesPerSecond {
+                     case let .fps(value):
+                         let secondsPerFrame = 1.0 / CGFloat(value)
+-                        itemDuration = secondsPerFrame
++                        itemDuration = max(secondsPerFrame, duration)
+                         request.lastDuration += duration
+                         if request.lastDuration >= secondsPerFrame * 0.95 {
+                             //print("item \(link) accepting cycle: \(request.lastDuration - duration) + \(duration) = \(request.lastDuration) >= \(secondsPerFrame)")
+diff --git a/submodules/GradientBackground/Sources/SoftwareGradientBackground.swift b/submodules/GradientBackground/Sources/SoftwareGradientBackground.swift
+index 87d534a..f3b93cd 100644
+--- a/submodules/GradientBackground/Sources/SoftwareGradientBackground.swift
++++ b/submodules/GradientBackground/Sources/SoftwareGradientBackground.swift
+@@ -769,28 +769,8 @@ public final class GradientBackgroundNode: ASDisplayNode {
+ 
+ 
+     public func animateEvent(transition: ContainedViewLayoutTransition, extendAnimation: Bool, backwards: Bool, completion: @escaping () -> Void) {
+-        guard case let .animated(duration, _) = transition, duration > 0.001 else {
+-            completion()
+-            return
+-        }
+-
+-        if extendAnimation || backwards {
+-            self.invalidated = true
+-        } else {
+-            if self.phase == 0 {
+-                self.phase = 7
+-            } else {
+-                self.phase = self.phase - 1
+-            }
+-        }
+-        if self.useSharedAnimationPhase {
+-            GradientBackgroundNode.sharedPhase = self.phase
+-            GradientBackgroundNode.sharedAnimationSyncPipe.putNext(SharedAnimationUpdate(phase: self.phase, sender: self))
+-        }
+-        if let size = self.validLayout {
+-            self.updateLayout(size: size, transition: transition, extendAnimation: extendAnimation, backwards: backwards, completion: completion)
+-        } else {
+-            completion()
+-        }
++        // Keep the existing gradient texture. Do not generate a sequence of images
++        // or broadcast a phase change to other chat backgrounds.
++        completion()
+     }
+ }
+diff --git a/submodules/TelegramCore/Sources/State/ChatHistoryPreloadManager.swift b/submodules/TelegramCore/Sources/State/ChatHistoryPreloadManager.swift
+index 27769eb..a377392 100644
+--- a/submodules/TelegramCore/Sources/State/ChatHistoryPreloadManager.swift
++++ b/submodules/TelegramCore/Sources/State/ChatHistoryPreloadManager.swift
+@@ -304,7 +304,9 @@ final class ChatHistoryPreloadManager {
+         self.network = network
+         self.accountPeerId = accountPeerId
+         self.download.set(network.background())
+-        self.preloadItemsSignal = preloadItemsSignal
++        // Skip speculative list history and media subscriptions. Explicit
++        // additionalPeerIds still flow through combineLatest below.
++        self.preloadItemsSignal = .single([])
+         
+         let queue = Queue.mainQueue()
+         self.additionalPreloadPeerIdsContext = QueueLocalObject(queue: queue, generate: {
+diff --git a/submodules/TelegramUI/Components/DCTMultiAnimationRendererImpl/Sources/DCTMultiAnimationRendererImpl.swift b/submodules/TelegramUI/Components/DCTMultiAnimationRendererImpl/Sources/DCTMultiAnimationRendererImpl.swift
+index 7374753..fb7ee7b 100644
+--- a/submodules/TelegramUI/Components/DCTMultiAnimationRendererImpl/Sources/DCTMultiAnimationRendererImpl.swift
++++ b/submodules/TelegramUI/Components/DCTMultiAnimationRendererImpl/Sources/DCTMultiAnimationRendererImpl.swift
+@@ -925,8 +925,10 @@ public final class DCTMultiAnimationRendererImpl: MultiAnimationRenderer {
+                             }
+                             strongSelf.animationTick(frameInterval: frameInterval)
+                         }, selector: #selector(TimerTarget.timerEvent), userInfo: nil, repeats: true)
++                        // Pause decorative decoding while UIKit tracks a gesture.
++                        displayTimer.tolerance = frameInterval * 0.1
+                         self.displayTimer = displayTimer
+-                        RunLoop.main.add(displayTimer, forMode: .common)
++                        RunLoop.main.add(displayTimer, forMode: .default)
+                     }
+                 } else {
+                     if let displayTimer = self.displayTimer {
+@@ -939,11 +941,8 @@ public final class DCTMultiAnimationRendererImpl: MultiAnimationRenderer {
+     }
+ 
+     public init() {
+-        if !ProcessInfo.processInfo.isLowPowerModeEnabled && ProcessInfo.processInfo.processorCount > 2 {
+-            self.frameSkip = 1
+-        } else {
+-            self.frameSkip = 2
+-        }
++        // DCT can advance multiple frames. Sequential sprites need a higher cadence.
++        self.frameSkip = ProcessInfo.processInfo.isLowPowerModeEnabled ? 4 : 3
+     }
+ 
+     deinit {
+diff --git a/submodules/TelegramUI/Components/MediaGrid/Sources/MediaGridView.swift b/submodules/TelegramUI/Components/MediaGrid/Sources/MediaGridView.swift
+index 11571f7..f257717 100644
+--- a/submodules/TelegramUI/Components/MediaGrid/Sources/MediaGridView.swift
++++ b/submodules/TelegramUI/Components/MediaGrid/Sources/MediaGridView.swift
+@@ -22,7 +22,7 @@ public final class MediaGridView: UIView {
+         return self.gridLayout as? MediaGridUniformLayout
+     }
+     private var needsLayoutRebuild = true
+-    private var prefetchPlanner = MediaGridPrefetchPlanner()
++    private var prefetchPlanner = MediaGridPrefetchPlanner(screensAhead: 0.0)
+     private var prefetchLayout: MediaGridLayout?
+     private var aspects: [Float]?
+     private var aspectGeneration = 0
+@@ -81,7 +81,6 @@ public final class MediaGridView: UIView {
+     static let motionSampleInterval: CFTimeInterval = 0.05
+     static let motionSettleDelay: CFTimeInterval = 0.12
+     static let minimumJumpInterval: CFTimeInterval = 0.008
+-    private var settledFlightOffset: CGFloat?
+     private var isDragging = false
+     private var isNotifyingScroll = false
+     private var pendingContentOffset: CGFloat?
+@@ -2181,7 +2180,6 @@ public final class MediaGridView: UIView {
+     }
+ 
+     private func flightChanged(settledOffset: CGFloat?) {
+-        self.settledFlightOffset = settledOffset
+         self.flightTargetOffset = settledOffset
+         self.isFlightActive = settledOffset != nil
+         self.updatePrefetch(offset: self.engine.offset)
+@@ -2204,7 +2202,6 @@ public final class MediaGridView: UIView {
+ 
+     private func resetPrefetch() {
+         let stale = self.prefetchPlanner.reset()
+-        self.settledFlightOffset = nil
+         if !stale.isEmpty, let layout = self.prefetchLayout {
+             MediaGridView.forEachPixelSizeRun(stale, layout: layout) { indices, pixelSize in
+                 self.dataSource.stopCaching(indices: indices, pixelSize: pixelSize)
+@@ -2221,7 +2218,7 @@ public final class MediaGridView: UIView {
+         }
+         let sizing = self.prefetchLayout ?? layout
+         self.prefetchLayout = sizing
+-        let plan = self.prefetchPlanner.update(layout: layout, viewportHeight: self.bounds.height, offset: offset, settledOffset: self.settledFlightOffset)
++        let plan = self.prefetchPlanner.update(layout: layout, viewportHeight: self.bounds.height, offset: offset, settledOffset: nil)
+         if !plan.stop.isEmpty {
+             MediaGridView.forEachPixelSizeRun(plan.stop, layout: sizing) { indices, pixelSize in
+                 self.dataSource.stopCaching(indices: indices, pixelSize: pixelSize)
+diff --git a/submodules/TelegramUI/Components/SubcodecMultiAnimationRendererImpl/Sources/SubcodecMultiAnimationRendererImpl.swift b/submodules/TelegramUI/Components/SubcodecMultiAnimationRendererImpl/Sources/SubcodecMultiAnimationRendererImpl.swift
+index d9bd6a3..bf64457 100644
+--- a/submodules/TelegramUI/Components/SubcodecMultiAnimationRendererImpl/Sources/SubcodecMultiAnimationRendererImpl.swift
++++ b/submodules/TelegramUI/Components/SubcodecMultiAnimationRendererImpl/Sources/SubcodecMultiAnimationRendererImpl.swift
+@@ -418,8 +418,10 @@ public final class SubcodecMultiAnimationRendererImpl: MultiAnimationRenderer {
+                             }
+                             strongSelf.animationTick(frameInterval: frameInterval)
+                         }, selector: #selector(TimerTarget.timerEvent), userInfo: nil, repeats: true)
++                        // Pause decorative decoding while UIKit tracks a gesture.
++                        displayTimer.tolerance = frameInterval * 0.1
+                         self.displayTimer = displayTimer
+-                        RunLoop.main.add(displayTimer, forMode: .common)
++                        RunLoop.main.add(displayTimer, forMode: .default)
+                     }
+                 } else {
+                     if let displayTimer = self.displayTimer {
+@@ -432,10 +434,13 @@ public final class SubcodecMultiAnimationRendererImpl: MultiAnimationRenderer {
+     }
+ 
+     public init() {
+-        if !ProcessInfo.processInfo.isLowPowerModeEnabled && ProcessInfo.processInfo.processorCount > 2 {
+-            self.frameSkip = 1
+-        } else {
+-            self.frameSkip = 2
++        // DCT can advance multiple frames. Sequential sprites need a higher cadence.
++        self.frameSkip = 2
++    }
++
++    deinit {
++        if let timer = self.displayTimer {
++            DispatchQueue.main.async { timer.invalidate() }
+         }
+     }
+ 
+diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift
+index bacb57f..52d7053 100644
+--- a/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift
++++ b/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift
+@@ -629,28 +629,8 @@ extension ChatControllerImpl {
+                 self.dismiss()
+             }
+         }
+-        
+-        self.updatePreloadNextChatPeerId()
+     }
+-    
+-    func updatePreloadNextChatPeerId() {
+-        if !self.checkedPeerChatServiceActions {
+-            return
+-        }
+-        
+-        if self.preloadNextChatPeerId != self.contentData?.state.preloadNextChatPeerId {
+-            self.preloadNextChatPeerId = self.contentData?.state.preloadNextChatPeerId
+-            if let nextPeerId = self.contentData?.state.preloadNextChatPeerId {
+-                let combinedDisposable = DisposableSet()
+-                self.preloadNextChatPeerIdDisposable.set(combinedDisposable)
+-                combinedDisposable.add(self.context.account.viewTracker.polledChannel(peerId: nextPeerId).startStrict())
+-                combinedDisposable.add(self.context.account.addAdditionalPreloadHistoryPeerId(peerId: nextPeerId))
+-            } else {
+-                self.preloadNextChatPeerIdDisposable.set(nil)
+-            }
+-        }
+-    }
+-    
++
+     func reloadCachedData() {
+         var measure_isFirstTime = true
+         #if DEBUG
+diff --git a/submodules/TelegramUI/Sources/ChatController.swift b/submodules/TelegramUI/Sources/ChatController.swift
+index 51ea8df..087d694 100644
+--- a/submodules/TelegramUI/Sources/ChatController.swift
++++ b/submodules/TelegramUI/Sources/ChatController.swift
+@@ -281,8 +281,6 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+     var didHandlePerformDismissAction: Bool = false
+     var didInitializePersistentPeerInterfaceData: Bool = false
+     
+-    var preloadNextChatPeerId: EnginePeer.Id? = nil
+-    let preloadNextChatPeerIdDisposable = MetaDisposable()
+     
+     var accountPeerDisposable: Disposable?
+     
+@@ -375,7 +373,6 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+     var bankCardDisposable: MetaDisposable?
+     var hasActiveGroupCallDisposable: Disposable?
+     var sendAsPeersDisposable: Disposable?
+-    var preloadAttachBotIconsDisposables: DisposableSet?
+     var keepMessageCountersSyncrhonizedDisposable: Disposable?
+     var keepSavedMessagesSyncrhonizedDisposable: Disposable?
+     var saveMediaDisposable: MetaDisposable?
+@@ -590,8 +587,6 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+     
+     var focusOnSearchAfterAppearance: (ChatSearchDomain, String)?
+     
+-    let keepPeerInfoScreenDataHotDisposable = MetaDisposable()
+-    let preloadAvatarDisposable = MetaDisposable()
+     
+     let peekData: ChatPeekTimeout?
+     let peekTimerDisposable = MetaDisposable()
+@@ -7030,8 +7025,6 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+         self.context.sharedContext.mediaManager.galleryHiddenMediaManager.removeTarget(self)
+         self.updateSlowmodeStatusDisposable.dispose()
+         self.sendStarsScreenInitialDataDisposable.dispose()
+-        self.keepPeerInfoScreenDataHotDisposable.dispose()
+-        self.preloadAvatarDisposable.dispose()
+         self.peekTimerDisposable.dispose()
+         self.hasActiveGroupCallDisposable?.dispose()
+         self.createVoiceChatDisposable.dispose()
+@@ -7042,7 +7035,6 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+         self.addMemberDisposable.dispose()
+         self.joinChannelDisposable.dispose()
+         self.sendAsPeersDisposable?.dispose()
+-        self.preloadAttachBotIconsDisposables?.dispose()
+         self.keepMessageCountersSyncrhonizedDisposable?.dispose()
+         self.keepSavedMessagesSyncrhonizedDisposable?.dispose()
+         self.translationStateDisposable?.dispose()
+@@ -7064,7 +7056,6 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+         self.contentDataDisposable?.dispose()
+         self.newTopicEventsDisposable?.dispose()
+         self.updateMessageTodoDisposables?.dispose()
+-        self.preloadNextChatPeerIdDisposable.dispose()
+         self.globalControlPanelsContextStateDisposable?.dispose()
+     }
+     
+@@ -7884,7 +7875,6 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+                 
+                 self.context.account.viewTracker.forceUpdateCachedPeerData(peerId: peerId)
+                 self.chatDisplayNode.adMessagesContext?.activate()
+-                self.updatePreloadNextChatPeerId()
+             }
+             
+             if self.chatLocation.peerId != nil && self.chatDisplayNode.frameForInputActionButton() != nil {
+@@ -7950,44 +7940,6 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+                 })]), in: .window(.root))
+             }))
+             
+-            if case let .peer(peerId) = self.chatLocation {
+-                let context = self.context
+-                let chatLocation = self.chatLocation
+-                let chatLocationContextHolder = self.chatLocationContextHolder
+-                // The profile warmup subscribes to the shared-media panes, eight tag views whose
+-                // fills would otherwise share the connection and the Postbox queue with the
+-                // history's own fill. It starts once the history has loaded (spec 2026-10-13).
+-                self.keepPeerInfoScreenDataHotDisposable.set((self.chatDisplayNode.historyNode.historyState.get()
+-                |> filter { state -> Bool in
+-                    if case .loaded = state {
+-                        return true
+-                    } else {
+-                        return false
+-                    }
+-                }
+-                |> take(1)
+-                |> mapToSignal { _ -> Signal<Never, NoError> in
+-                    return keepPeerInfoScreenDataHot(context: context, peerId: peerId, chatLocation: chatLocation, chatLocationContextHolder: chatLocationContextHolder)
+-                }).startStrict())
+-                
+-                if peerId.namespace == Namespaces.Peer.CloudUser {
+-                    self.preloadAvatarDisposable.set((peerInfoProfilePhotosWithCache(context: context, peerId: peerId)
+-                    |> mapToSignal { (complete, result) -> Signal<Never, NoError> in
+-                        var signals: [Signal<Never, NoError>] = [.complete()]
+-                        for i in 0 ..< min(1, result.count) {
+-                            if let video = result[i].videoRepresentations.first {
+-                                let duration: Double = (video.representation.startTimestamp ?? 0.0) + (i == 0 ? 4.0 : 2.0)
+-                                signals.append(preloadVideoResource(postbox: context.account.postbox, userLocation: .other, userContentType: .video, resourceReference: video.reference, duration: duration))
+-                            }
+-                        }
+-                        return combineLatest(signals) |> mapToSignal { _ in
+-                            return .never()
+-                        }
+-                    }).startStrict())
+-                }
+-            }
+-            
+-            self.preloadAttachBotIconsDisposables = AttachmentController.preloadAttachBotIcons(context: self.context)
+         }
+         
+         if let _ = self.focusOnSearchAfterAppearance {
+diff --git a/submodules/TelegramUI/Sources/ChatControllerNode.swift b/submodules/TelegramUI/Sources/ChatControllerNode.swift
+index ea9b3ab..d371da9 100644
+--- a/submodules/TelegramUI/Sources/ChatControllerNode.swift
++++ b/submodules/TelegramUI/Sources/ChatControllerNode.swift
+@@ -4455,7 +4455,6 @@ class ChatControllerNode: ASDisplayNode, ASScrollViewDelegate {
+                 itemNode.updateAutomaticMediaDownloadSettings()
+             }
+         }
+-        self.historyNode.prefetchManager.updateAutoDownloadSettings(settings)
+     }
+     
+     func updateStickerSettings(_ settings: ChatInterfaceStickerSettings, forceStopAnimations: Bool) {
+diff --git a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
+index 8ca5944..4a547bc 100644
+--- a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
++++ b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
+@@ -662,9 +662,6 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+     private let factCheckProcessingManager = ChatMessageThrottledProcessingManager(submitInterval: 1.0)
+     private let inlineGroupCallsProcessingManager = ChatMessageThrottledProcessingManager(submitInterval: 1.0)
+     
+-    let prefetchManager: InChatPrefetchManager
+-    private var currentEarlierPrefetchMessages: [(Message, Media)] = []
+-    private var currentLaterPrefetchMessages: [(Message, Media)] = []
+     private var currentPrefetchDirectionIsToLater: Bool = false
+     
+     private var maxVisibleMessageIndexReported: MessageIndex?
+@@ -1107,7 +1104,6 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+         
+         self.chatPresentationDataPromise = Promise()
+         
+-        self.prefetchManager = InChatPrefetchManager(context: context)
+         
+         self.adMessagesContext = adMessagesContext
+         var adMessages: Signal<(interPostInterval: Int32?, messages: [Message], startDelay: Int32?, betweenDelay: Int32?), NoError>
+@@ -1362,17 +1358,9 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+             guard let strongSelf = self else {
+                 return
+             }
+-            let prefetchDirectionIsToLater = direction == .up
+-            if strongSelf.currentPrefetchDirectionIsToLater != prefetchDirectionIsToLater {
+-                strongSelf.currentPrefetchDirectionIsToLater = prefetchDirectionIsToLater
+-                if strongSelf.currentPrefetchDirectionIsToLater {
+-                    strongSelf.prefetchManager.updateMessages(strongSelf.currentLaterPrefetchMessages, directionIsToLater: strongSelf.currentPrefetchDirectionIsToLater)
+-                } else {
+-                    strongSelf.prefetchManager.updateMessages(strongSelf.currentEarlierPrefetchMessages, directionIsToLater: strongSelf.currentPrefetchDirectionIsToLater)
+-                }
+-            }
++            strongSelf.currentPrefetchDirectionIsToLater = direction == .up
+         }
+-        
++
+         self.listView.displayedItemRangeChanged = { [weak self] displayedRange, opaqueTransactionState in
+             if let strongSelf = self, let transactionState = opaqueTransactionState as? ChatHistoryTransactionOpaqueState {
+                 strongSelf.processDisplayedItemRangeChanged(displayedRange: displayedRange, transactionState: transactionState)
+@@ -1384,6 +1372,9 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+             guard let strongSelf = self else {
+                 return
+             }
++            guard strongSelf.isNodeLoaded, strongSelf.view.window != nil else {
++                return
++            }
+             strongSelf.listView.updateVisibleItemRange(force: true)
+         }, queue: .mainQueue())
+         self.refreshDisplayedItemRangeTimer?.start()
+@@ -3734,69 +3725,6 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+                 }
+             }
+             
+-            func addMediaToPrefetch(_ message: Message, _ media: Media, _ messages: inout [(Message, Media)]) -> Bool {
+-                if media is TelegramMediaImage || media is TelegramMediaFile {
+-                    messages.append((message, media))
+-                }
+-                if messages.count >= 3 {
+-                    return false
+-                } else {
+-                    return true
+-                }
+-            }
+-            
+-            var toEarlierMediaMessages: [(Message, Media)] = []
+-            if toEarlierRange.0 <= toEarlierRange.1 {
+-                outer: for i in (toEarlierRange.0 ... toEarlierRange.1).reversed() {
+-                    switch historyView.filteredEntries[i] {
+-                    case let .MessageEntry(message, _, _, _, _, _):
+-                        for media in message.media {
+-                            if !addMediaToPrefetch(message, media, &toEarlierMediaMessages) {
+-                                break outer
+-                            }
+-                        }
+-                    case let .MessageGroupEntry(_, messages, _):
+-                        for (message, _, _, _, _) in messages {
+-                            var stop = false
+-                            for media in message.media {
+-                                if !addMediaToPrefetch(message, media, &toEarlierMediaMessages) {
+-                                    stop = true
+-                                }
+-                            }
+-                            if stop {
+-                                break outer
+-                            }
+-                        }
+-                    default:
+-                        break
+-                    }
+-                }
+-            }
+-            
+-            var toLaterMediaMessages: [(Message, Media)] = []
+-            if toLaterRange.0 <= toLaterRange.1 {
+-                outer: for i in (toLaterRange.0 ... toLaterRange.1) {
+-                    switch historyView.filteredEntries[i] {
+-                    case let .MessageEntry(message, _, _, _, _, _):
+-                        for media in message.media {
+-                            if !addMediaToPrefetch(message, media, &toLaterMediaMessages) {
+-                                break outer
+-                            }
+-                        }
+-                    case let .MessageGroupEntry(_, messages, _):
+-                        for (message, _, _, _, _) in messages {
+-                            for media in message.media {
+-                                if !addMediaToPrefetch(message, media, &toLaterMediaMessages) {
+-                                    break outer
+-                                }
+-                            }
+-                        }
+-                    default:
+-                        break
+-                    }
+-                }
+-            }
+-            
+             if !messageIdsWithViewCount.isEmpty {
+                 self.messageProcessingManager.add(messageIdsWithViewCount.map { MessageAndThreadId(messageId: $0, threadId: nil) })
+             }
+@@ -3846,14 +3774,6 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+                 self.context.account.viewTracker.refreshStoryStatsForPeerIds(peerIds: peerIdsWithRefreshStories)
+             }
+             
+-            self.currentEarlierPrefetchMessages = toEarlierMediaMessages
+-            self.currentLaterPrefetchMessages = toLaterMediaMessages
+-            if self.currentPrefetchDirectionIsToLater {
+-                self.prefetchManager.updateMessages(toLaterMediaMessages, directionIsToLater: self.currentPrefetchDirectionIsToLater)
+-            } else {
+-                self.prefetchManager.updateMessages(toEarlierMediaMessages, directionIsToLater: self.currentPrefetchDirectionIsToLater)
+-            }
+-            
+             if readIndexRange.0 <= readIndexRange.1 {
+                 let (maxIncomingIndex, maxOverallIndex) = maxMessageIndexForEntries(historyView, indexRange: readIndexRange)
+                 
+@@ -4473,7 +4393,6 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+             }
+         }
+         self.enqueuedHistoryViewTransitions.append(transition)
+-        self.prefetchManager.updateOptions(InChatPrefetchOptions(networkType: transition.networkType, peerType: transition.peerType))
+                 
+         if !self.didSetInitialData {
+             self.didSetInitialData = true
+diff --git a/submodules/TelegramUI/Sources/ChatMessageThrottledProcessingManager.swift b/submodules/TelegramUI/Sources/ChatMessageThrottledProcessingManager.swift
+index 932cdf5..88a3a86 100644
+--- a/submodules/TelegramUI/Sources/ChatMessageThrottledProcessingManager.swift
++++ b/submodules/TelegramUI/Sources/ChatMessageThrottledProcessingManager.swift
+@@ -88,29 +88,30 @@ final class ChatMessageVisibleThrottledProcessingManager {
+     
+     var process: ((Set<EngineMessageAndThreadId>) -> Void)?
+     
+-    private let timer: SwiftSignalKit.Timer
+-    
++    private var timer: SwiftSignalKit.Timer?
++
+     init(interval: Double = 5.0) {
+         self.interval = interval
+-        
+-        var completionImpl: (() -> Void)?
+-        let timer = SwiftSignalKit.Timer(timeout: self.interval, repeat: true, completion: {
+-            completionImpl?()
+-        }, queue: self.queue)
+-        self.timer = timer
+-        timer.start()
+-                
+-        completionImpl = { [weak self] in
+-            if let strongSelf = self, !strongSelf.currentIds.isEmpty {
+-                strongSelf.process?(strongSelf.currentIds)
+-            }
+-        }
+     }
+-    
++
+     deinit {
+-        self.timer.invalidate()
++        self.timer?.invalidate()
+     }
+-    
++
++    private func updatePolling() {
++        if self.currentIds.isEmpty {
++            self.timer?.invalidate()
++            self.timer = nil
++        } else if self.timer == nil {
++            let timer = SwiftSignalKit.Timer(timeout: self.interval, repeat: true, completion: { [weak self] in
++                guard let self, !self.currentIds.isEmpty else { return }
++                self.process?(self.currentIds)
++            }, queue: self.queue)
++            self.timer = timer
++            timer.start()
++        }
++    }
++
+     func setProcess(process: @escaping (Set<EngineMessageAndThreadId>) -> Void) {
+         self.queue.async {
+             self.process = process
+@@ -121,6 +122,7 @@ final class ChatMessageVisibleThrottledProcessingManager {
+         self.queue.async {
+             if self.currentIds != ids {
+                 self.currentIds = ids
++                self.updatePolling()
+                 if !self.currentIds.isEmpty {
+                     self.process?(self.currentIds)
+                 }
+diff --git a/submodules/TelegramUI/Sources/PrefetchManager.swift b/submodules/TelegramUI/Sources/PrefetchManager.swift
+index c531e6b..83f7d3a 100644
+--- a/submodules/TelegramUI/Sources/PrefetchManager.swift
++++ b/submodules/TelegramUI/Sources/PrefetchManager.swift
+@@ -53,48 +53,13 @@ private final class PrefetchManagerInnerImpl {
+         }
+         |> distinctUntilChanged
+         
+-        let appConfiguration = engine.data.subscribe(TelegramEngine.EngineData.Item.Configuration.ApplicationSpecificPreference(key: PreferencesKeys.appConfiguration))
+-        |> take(1)
+-        |> map { view in
+-            return view?.get(AppConfiguration.self) ?? .defaultValue
++        // Only process explicitly requested peer media. Load emoji and
++        // their sound files on demand rather than warming every account.
++        let orderedPreloadMedia = account.viewTracker.orderedPreloadMedia
++        |> map { media -> [PrefetchMediaItem] in
++            return media.map { PrefetchMediaItem.chatHistory($0) }
+         }
+-        
+-        let orderedPreloadMedia = combineLatest(account.viewTracker.orderedPreloadMedia, TelegramEngine(account: account).stickers.loadedStickerPack(reference: .animatedEmoji, forceActualized: false), appConfiguration)
+-        |> map { orderedPreloadMedia, stickerPack, appConfiguration -> [PrefetchMediaItem] in
+-            let emojiSounds = AnimatedEmojiSoundsConfiguration.with(appConfiguration: appConfiguration, account: account)
+-            let chatHistoryMediaItems = orderedPreloadMedia.map { PrefetchMediaItem.chatHistory($0) }
+-            var stickerItems: [PrefetchMediaItem] = []
+-            switch stickerPack {
+-                case let .result(_, items, _):
+-                    var animatedEmojiStickers: [String: StickerPackItem] = [:]
+-                    for item in items {
+-                        if let emoji = item.getStringRepresentationsOfIndexKeys().first {
+-                            animatedEmojiStickers[emoji.basicEmoji.0] = item
+-                        }
+-                    }
+-                    
+-                    let popularEmoji = ["\u{2764}", "👍", "👎", "😳", "😒", "🥳", "😡", "😮", "😂", "😘", "😍", "🙄", "😎"]
+-                    for emoji in popularEmoji {
+-                        if let sticker = animatedEmojiStickers[emoji] {
+-                            let stickerFile = sticker.file._parse()
+-                            if let _ = TelegramEngine(account: account).resources.completedResourcePath(id: EngineMediaResource.Id(stickerFile.resource.id)) {
+-                            } else {
+-                                stickerItems.append(.animatedEmojiSticker(stickerFile))
+-                            }
+-                        }
+-                    }
+-                default:
+-                    break
+-            }
+-            
+-            var prefetchItems: [PrefetchMediaItem] = []
+-            prefetchItems.append(contentsOf: chatHistoryMediaItems)
+-            prefetchItems.append(contentsOf: stickerItems)
+-            prefetchItems.append(contentsOf: emojiSounds.sounds.values.map { .animatedEmojiSticker($0) })
+-            
+-            return prefetchItems
+-        }
+-        
++
+         self.listDisposable = (combineLatest(orderedPreloadMedia, sharedContext.automaticMediaDownloadSettings, networkType)
+         |> deliverOn(self.queue)).startStrict(next: { [weak self] orderedPreloadMedia, automaticDownloadSettings, networkType in
+             self?.updateOrderedPreloadMedia(orderedPreloadMedia, automaticDownloadSettings: automaticDownloadSettings, networkType: networkType)
+diff --git a/submodules/TelegramUIPreferences/Sources/MediaAutoDownloadSettings.swift b/submodules/TelegramUIPreferences/Sources/MediaAutoDownloadSettings.swift
+index 711f2c7..785cadc 100644
+--- a/submodules/TelegramUIPreferences/Sources/MediaAutoDownloadSettings.swift
++++ b/submodules/TelegramUIPreferences/Sources/MediaAutoDownloadSettings.swift
+@@ -281,7 +281,7 @@ public struct EnergyUsageSettings: Codable, Equatable {
+         let isCapable = cpuCount >= 4
+         
+         return EnergyUsageSettings(
+-            activationThreshold: 15,
++            activationThreshold: 96,
+             autoplayVideo: true,
+             autoplayGif: true,
+             loopStickers: true,
+@@ -396,7 +396,7 @@ public struct MediaAutoDownloadSettings: Codable, Equatable {
+                 stories: MediaAutoDownloadCategory(contacts: true, otherPrivate: true, groups: true, channels: true, sizeLimit: 20 * mb, predownload: false)
+             )
+         )
+-        return MediaAutoDownloadSettings(presets: presets, cellular: MediaAutoDownloadConnection(enabled: true, preset: .medium, custom: nil), wifi: MediaAutoDownloadConnection(enabled: true, preset: .high, custom: nil), downloadInBackground: true, energyUsageSettings: EnergyUsageSettings.default, highQualityStories: false)
++        return MediaAutoDownloadSettings(presets: presets, cellular: MediaAutoDownloadConnection(enabled: true, preset: .low, custom: nil), wifi: MediaAutoDownloadConnection(enabled: true, preset: .low, custom: nil), downloadInBackground: false, energyUsageSettings: EnergyUsageSettings.default, highQualityStories: false)
+     }
+     
+     public init(presets: MediaAutoDownloadPresets, cellular: MediaAutoDownloadConnection, wifi: MediaAutoDownloadConnection, downloadInBackground: Bool, energyUsageSettings: EnergyUsageSettings, highQualityStories: Bool) {
+diff --git a/submodules/TelegramUIPreferences/Sources/PresentationThemeSettings.swift b/submodules/TelegramUIPreferences/Sources/PresentationThemeSettings.swift
+index ff7b0c8..7313491 100644
+--- a/submodules/TelegramUIPreferences/Sources/PresentationThemeSettings.swift
++++ b/submodules/TelegramUIPreferences/Sources/PresentationThemeSettings.swift
+@@ -721,7 +721,9 @@ public struct PresentationThemeSettings: Codable {
+     #endif
+ 
+     public static var defaultSettings: PresentationThemeSettings {
+-        return PresentationThemeSettings(theme: .builtin(.dayClassic), themePreferredBaseTheme: [:], themeSpecificAccentColors: [:], themeSpecificChatWallpapers: [:], useSystemFont: defaultUseSystemFont, fontSize: .regular, listsFontSize: .regular, chatBubbleSettings: .default, automaticThemeSwitchSetting: AutomaticThemeSwitchSetting(force: false, trigger: .system, theme: .builtin(.night)), largeEmoji: true, reduceMotion: false)
++        let night = PresentationThemeReference.builtin(.night)
++        let accent = PresentationThemeAccentColor(index: 1001, baseColor: .custom, accentColor: 0xB59AFF, bubbleColors: [0x5041A6, 0x773DA8])
++        return PresentationThemeSettings(theme: night, themePreferredBaseTheme: [:], themeSpecificAccentColors: [night.index: accent], themeSpecificChatWallpapers: [:], useSystemFont: defaultUseSystemFont, fontSize: .regular, listsFontSize: .regular, chatBubbleSettings: .default, automaticThemeSwitchSetting: AutomaticThemeSwitchSetting(force: false, trigger: .explicitNone, theme: .builtin(.night)), largeEmoji: true, reduceMotion: true)
+     }
+     
+     public init(theme: PresentationThemeReference, themePreferredBaseTheme: [Int64: TelegramBaseTheme], themeSpecificAccentColors: [Int64: PresentationThemeAccentColor], themeSpecificChatWallpapers: [Int64: TelegramWallpaper], useSystemFont: Bool, fontSize: PresentationFontSize, listsFontSize: PresentationFontSize, chatBubbleSettings: PresentationChatBubbleSettings, automaticThemeSwitchSetting: AutomaticThemeSwitchSetting, largeEmoji: Bool, reduceMotion: Bool) {
