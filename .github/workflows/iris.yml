@@ -25,6 +25,19 @@ jobs:
           set -eo pipefail
           bash prepare-mac.sh
           cd Iris-iOS
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          sdk=subprocess.check_output(['xcrun','--sdk','iphoneos','--show-sdk-version'],text=True)
+          if tuple(map(int,sdk.strip().split('.')[:2])) < (27,1):
+              for name in ('ReservedArea.swift','WindowContent.swift'):
+                  p=Path('submodules/Display/Source')/name
+                  s=p.read_text()
+                  marker='#if targetEnvironment(macCatalyst)'
+                  i=s.rindex(marker,0,s.index('if #available(iOS 27.1, *)'))
+                  assert 'reservedRegions' in s[i:s.index('#endif',i)]
+                  p.write_text(s[:i]+'#if true // SDK lacks UIView.reservedRegions'+s[i+len(marker):])
+          PY
           git diff --name-only -z -- '*.swift' | xargs -0 -n 1 xcrun swiftc -frontend -parse
       - name: Configure Telegram API
         working-directory: Iris-iOS
