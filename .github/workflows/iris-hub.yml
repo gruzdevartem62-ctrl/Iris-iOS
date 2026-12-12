@@ -1,0 +1,46 @@
+name: Iris Hub
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/iris-hub.yml', 'IrisHub/**']
+  workflow_dispatch:
+    inputs:
+      target:
+        type: choice
+        options: [Both, Swiftgram, LiveContainer]
+        default: Both
+permissions:
+  contents: read
+jobs:
+  build:
+    name: Hub - ${{ matrix.app }}
+    runs-on: macos-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON(inputs.target == 'Swiftgram' && '["Swiftgram"]' || inputs.target == 'LiveContainer' && '["LiveContainer"]' || '["LiveContainer","Swiftgram"]') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch pinned source and apply patch
+        run: |
+          xcodebuild -version
+          bash IrisHub/prepare.sh ${{ matrix.app }}
+      - name: Configure Swiftgram
+        if: matrix.app == 'Swiftgram'
+        working-directory: Swiftgram
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: python3 ../IrisHub/configure.py
+      - name: Build device IPA
+        working-directory: ${{ matrix.app }}
+        run: bash ../IrisHub/compile.sh ${{ matrix.app }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: IrisHub-${{ matrix.app }}
+          path: IrisHub-${{ matrix.app }}.ipa
+          retention-days: 3
+          if-no-files-found: error
