@@ -44,7 +44,20 @@ jobs:
       - name: Build IPA for Sideloadly
         working-directory: Iris-iOS
         run: |
-          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+          # Package unsigned arm64 bundles for subsequent signing by Sideloadly.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('build-system/Make/Make.py')
+          s=p.read_text()
+          assert 'self.disable_provisioning_profiles = False' in s
+          p.write_text(s.replace('self.disable_provisioning_profiles = False','self.disable_provisioning_profiles = True'))
+          p=Path('build-system/bazel-rules/rules_apple/apple/internal/rule_support.bzl')
+          s=p.read_text()
+          assert 'requires_signing_for_device = True,' in s
+          s=s.replace('requires_signing_for_device = True,','requires_signing_for_device = False,')
+          s=s.replace('codesigning_exceptions = _CODESIGNING_EXCEPTIONS.none,','codesigning_exceptions = _CODESIGNING_EXCEPTIONS.sign_with_provisioning_profile,')
+          p.write_text(s)
+          PY
           python3 -u build-system/Make/Make.py --overrideXcodeVersion --bazelUserRoot="$RUNNER_TEMP/bazel" build --configurationPath=iris.json --codesigningInformationPath=build-system/fake-codesigning --configuration=release_arm64 --buildNumber="$((100000 + GITHUB_RUN_NUMBER))" --outputBuildArtifactsPath="$RUNNER_TEMP/iris-output"
           unzip -tq "$RUNNER_TEMP/iris-output/Telegram.ipa"
           cp "$RUNNER_TEMP/iris-output/Telegram.ipa" ../Iris.ipa
