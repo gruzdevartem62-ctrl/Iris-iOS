@@ -1,8 +1,8 @@
 diff --git a/LiveContainerSwiftUI/Views/AppList/LCAppListView.swift b/LiveContainerSwiftUI/Views/AppList/LCAppListView.swift
-index 231835d..9d54c5b 100644
+index 231835d..967293a 100644
 --- a/LiveContainerSwiftUI/Views/AppList/LCAppListView.swift
 +++ b/LiveContainerSwiftUI/Views/AppList/LCAppListView.swift
-@@ -92,6 +92,25 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
+@@ -92,6 +92,47 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
          return sharedAppSortManager.sortedHiddenApps
      }
      
@@ -21,6 +21,28 @@ index 231835d..9d54c5b 100644
 +            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 +        }
 +        .buttonStyle(.plain)
++        .contextMenu {
++            if let app = target, let path = app.appInfo.relativeBundlePath {
++                Button {
++                    Task { @MainActor in
++                        guard let style = await self.promptForGeneratedIconStyle() else { return }
++                        if let profile = app.appInfo.generateWebClipConfig(withContainerId: app.uiSelectedContainer?.folderName, iconStyle: style),
++                           let data = try? PropertyListSerialization.data(fromPropertyList: profile, format: .xml, options: 0) {
++                            self.installMdm(data: data)
++                        }
++                    }
++                } label: { Label("Создать ярлык на экране Домой", systemImage: "plus.app") }
++                Button {
++                    var link = URLComponents(string: "livecontainer://livecontainer-launch")
++                    var items = [URLQueryItem(name: "bundle-name", value: path)]
++                    if let folder = app.uiSelectedContainer?.folderName {
++                        items.append(URLQueryItem(name: "container-folder-name", value: folder))
++                    }
++                    link?.queryItems = items
++                    UIPasteboard.general.string = link?.string
++                } label: { Label("Скопировать ссылку для Команд", systemImage: "link") }
++            }
++        }
 +        .disabled(target == nil)
 +        .opacity(target == nil ? 0.38 : 1)
 +    }
@@ -28,14 +50,16 @@ index 231835d..9d54c5b 100644
      var filteredApps: [LCAppModel] {
          let apps = sortedApps
          if searchContext.debouncedQuery.isEmpty {
-@@ -131,6 +150,16 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
+@@ -131,6 +172,18 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                  })
                  .hidden()
                  
 +                if searchContext.debouncedQuery.isEmpty {
 +                    VStack(alignment: .leading, spacing: 10) {
 +                        Text("Iris Hub").font(.headline)
++                        Text("Удерживайте значок для добавления на экран Домой").font(.caption).foregroundColor(.secondary)
 +                        HStack(spacing: 8) {
++                            irisButton("Arizona", "gamecontroller.fill", ["dev.local.arizona"])
 +                            irisButton("Swiftgram", "paperplane.fill", ["ph.telegra.Telegraph", "app.swiftgram.ios"])
 +                            irisButton("WoofMusic", "headphones", ["com.laskywolf.Music"])
 +                            irisButton("TikTok", "play.rectangle.fill", ["com.zhiliaoapp.musically"])
